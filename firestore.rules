@@ -1,0 +1,243 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Data model: campaigns are public only while published; private campaignOwners
+    // and campaignEditors documents hold account permissions. New public comments
+    // contain text, a display/anonymous label, moderation status, and timestamp only.
+    // Co-organizer invitations, privacy requests, reports, and admin records are private.
+    // raised/supporters are immutable from the browser while payments are disabled.
+    function signedIn() { return request.auth != null; }
+    function verifiedUser() { return signedIn() && request.auth.token.email_verified == true; }
+    function isAdmin() {
+      return verifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function campaignOwner(campaignId) {
+      return signedIn() && (
+        (exists(/databases/$(database)/documents/campaignOwners/$(campaignId))
+          && get(/databases/$(database)/documents/campaignOwners/$(campaignId)).data.userUid == request.auth.uid)
+        || (('ownerUid' in resource.data) && resource.data.ownerUid == request.auth.uid)
+      );
+    }
+    function campaignPublic(campaignId) {
+      return get(/databases/$(database)/documents/campaigns/$(campaignId)).data.status == 'published';
+    }
+    function parentOwner(campaignId) {
+      return signedIn() && (
+        (exists(/databases/$(database)/documents/campaignOwners/$(campaignId))
+          && get(/databases/$(database)/documents/campaignOwners/$(campaignId)).data.userUid == request.auth.uid)
+        || (exists(/databases/$(database)/documents/campaigns/$(campaignId))
+          && ('ownerUid' in get(/databases/$(database)/documents/campaigns/$(campaignId)).data)
+          && get(/databases/$(database)/documents/campaigns/$(campaignId)).data.ownerUid == request.auth.uid)
+      );
+    }
+    function parentEditor(campaignId) {
+      return verifiedUser()
+        && exists(/databases/$(database)/documents/campaignEditors/$(campaignId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/campaignEditors/$(campaignId + '_' + request.auth.uid)).data.status == 'active';
+    }
+    function validCampaign(data) {
+      return data.keys().hasAll(['organiser','title','category','goal','story','coverImageUrl','organiserVerified','raised','supporters','status','createdAt'])
+        && data.keys().hasOnly(['ownerUid','organiser','title','category','goal','story','coverImageUrl','organiserVerified','raised','supporters','status','createdAt'])
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128))
+        && data.organiser is string && data.organiser.size() > 0 && data.organiser.size() <= 70
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 90
+        && data.category in ['Basic needs','Education','Medical','Housing','Community','Sports','Animals','Emergency relief']
+        && data.goal is number && data.goal >= 100 && data.goal <= 5000000
+        && data.story is string && data.story.size() >= 30 && data.story.size() <= 2000
+        && data.coverImageUrl is string && data.coverImageUrl.size() <= 1000
+        && (data.coverImageUrl == '' || data.coverImageUrl.matches('^https://.*'))
+        && data.organiserVerified == false
+        && data.raised is number && data.raised == 0
+        && data.supporters is int && data.supporters == 0
+        && data.status in ['pending','published','paused','rejected','closed']
+        && data.createdAt is timestamp;
+    }
+    function validUpdate(data) {
+      return data.keys().hasAll(['organiser','title','category','goal','story','raised','supporters','status','createdAt'])
+        && data.keys().hasOnly(['ownerUid','organiser','title','category','goal','story','coverImageUrl','organiserVerified','raised','supporters','status','createdAt'])
+        && ((!('ownerUid' in resource.data) && !('ownerUid' in data)) || (('ownerUid' in resource.data) && data.ownerUid == resource.data.ownerUid))
+        && data.organiser == resource.data.organiser
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 90
+        && data.category in ['Basic needs','Education','Medical','Housing','Community','Sports','Animals','Emergency relief']
+        && data.goal is number && data.goal >= 100 && data.goal <= 5000000
+        && data.story is string && data.story.size() >= 30 && data.story.size() <= 2000
+        && (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 1000 && (data.coverImageUrl == '' || data.coverImageUrl.matches('^https://.*'))))
+        && (!('organiserVerified' in data) || data.organiserVerified is bool)
+        && data.raised == resource.data.raised && data.supporters == resource.data.supporters
+        && data.createdAt == resource.data.createdAt;
+    }
+    function validReport(data) {
+      return data.keys().hasAll(['reporterUid','targetType','campaignId','targetId','reason','details','status','createdAt'])
+        && data.keys().hasOnly(['reporterUid','targetType','campaignId','targetId','reason','details','status','createdAt'])
+        && data.reporterUid == request.auth.uid
+        && data.targetType in ['campaign','comment','update']
+        && data.campaignId is string && data.campaignId.size() > 0 && data.campaignId.size() <= 150
+        && data.targetId is string && data.targetId.size() > 0 && data.targetId.size() <= 150
+        && data.reason in ['Misleading or suspicious','Harassment or hate','Privacy concern','Other community guideline concern']
+        && data.details is string && data.details.size() <= 500
+        && data.status == 'open' && data.createdAt == request.time;
+    }
+
+    // Admin records are created only by project operators in Firebase Console.
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /campaignOwners/{campaignId} {
+      allow get, list: if isAdmin() || (verifiedUser() && resource.data.userUid == request.auth.uid);
+      allow create: if verifiedUser()
+        && request.resource.data.keys().hasAll(['campaignId','userUid','createdAt'])
+        && request.resource.data.keys().hasOnly(['campaignId','userUid','createdAt'])
+        && request.resource.data.campaignId == campaignId
+        && request.resource.data.userUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/campaigns/$(campaignId))
+        && !('ownerUid' in getAfter(/databases/$(database)/documents/campaigns/$(campaignId)).data)
+        && !exists(/databases/$(database)/documents/campaignOwners/$(campaignId));
+      allow update, delete: if isAdmin();
+    }
+
+    // Invitations are private. A campaign role exists only after the invitee accepts it.
+    match /coorganizerInvites/{inviteId} {
+      allow create: if verifiedUser()
+        && request.resource.data.keys().hasAll(['campaignId','inviteeUid','inviterUid','campaignTitle','inviterName','status','createdAt'])
+        && request.resource.data.keys().hasOnly(['campaignId','inviteeUid','inviterUid','campaignTitle','inviterName','status','createdAt'])
+        && request.resource.data.campaignId is string && request.resource.data.campaignId.size() > 0 && request.resource.data.campaignId.size() <= 150
+        && request.resource.data.inviteeUid is string && request.resource.data.inviteeUid.size() > 0 && request.resource.data.inviteeUid.size() <= 128
+        && request.resource.data.inviteeUid != request.auth.uid
+        && request.resource.data.inviterUid == request.auth.uid
+        && request.resource.data.campaignTitle is string && request.resource.data.campaignTitle.size() > 0 && request.resource.data.campaignTitle.size() <= 90
+        && request.resource.data.inviterName == request.auth.token.name
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/campaignOwners/$(request.resource.data.campaignId))
+        && get(/databases/$(database)/documents/campaignOwners/$(request.resource.data.campaignId)).data.userUid == request.auth.uid;
+      allow get, list: if isAdmin() || (verifiedUser()
+        && (resource.data.inviteeUid == request.auth.uid || resource.data.inviterUid == request.auth.uid));
+      allow update: if verifiedUser()
+        && resource.data.inviteeUid == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['accepted','declined']
+        && (request.resource.data.status == 'declined'
+          || (existsAfter(/databases/$(database)/documents/campaignEditors/$(resource.data.campaignId + '_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/campaignEditors/$(resource.data.campaignId + '_' + request.auth.uid)).data.inviteId == inviteId));
+      allow delete: if false;
+    }
+
+    match /campaignEditors/{membershipId} {
+      allow get, list: if isAdmin() || (verifiedUser()
+        && (resource.data.userUid == request.auth.uid || resource.data.ownerUid == request.auth.uid));
+      allow create: if verifiedUser()
+        && membershipId == request.resource.data.campaignId + '_' + request.auth.uid
+        && request.resource.data.keys().hasAll(['campaignId','userUid','ownerUid','inviteId','status','createdAt'])
+        && request.resource.data.keys().hasOnly(['campaignId','userUid','ownerUid','inviteId','status','createdAt'])
+        && request.resource.data.campaignId is string && request.resource.data.campaignId.size() > 0 && request.resource.data.campaignId.size() <= 150
+        && request.resource.data.userUid == request.auth.uid
+        && request.resource.data.ownerUid is string && request.resource.data.ownerUid.size() > 0 && request.resource.data.ownerUid.size() <= 128
+        && request.resource.data.inviteId is string && request.resource.data.inviteId.size() > 0 && request.resource.data.inviteId.size() <= 150
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/coorganizerInvites/$(request.resource.data.inviteId))
+        && getAfter(/databases/$(database)/documents/coorganizerInvites/$(request.resource.data.inviteId)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/coorganizerInvites/$(request.resource.data.inviteId)).data.inviteeUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/coorganizerInvites/$(request.resource.data.inviteId)).data.campaignId == request.resource.data.campaignId
+        && getAfter(/databases/$(database)/documents/coorganizerInvites/$(request.resource.data.inviteId)).data.inviterUid == request.resource.data.ownerUid
+        && exists(/databases/$(database)/documents/campaignOwners/$(request.resource.data.campaignId))
+        && get(/databases/$(database)/documents/campaignOwners/$(request.resource.data.campaignId)).data.userUid == request.resource.data.ownerUid;
+      allow update: if false;
+      allow delete: if isAdmin() || (verifiedUser()
+        && exists(/databases/$(database)/documents/campaignOwners/$(resource.data.campaignId))
+        && get(/databases/$(database)/documents/campaignOwners/$(resource.data.campaignId)).data.userUid == request.auth.uid);
+    }
+
+    // Data access and deletion are handled as private requests for a human administrator.
+    match /privacyRequests/{requestId} {
+      allow create: if verifiedUser()
+        && request.resource.data.keys().hasAll(['requesterUid','kind','details','status','createdAt'])
+        && request.resource.data.keys().hasOnly(['requesterUid','kind','details','status','createdAt'])
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.kind in ['access','correction','deletion']
+        && request.resource.data.details is string && request.resource.data.details.size() <= 500
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time;
+      allow get, list: if isAdmin() || (verifiedUser() && resource.data.requesterUid == request.auth.uid);
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['in_review','resolved'];
+      allow delete: if false;
+    }
+
+    match /campaigns/{campaignId} {
+      allow get, list: if resource.data.status == 'published' || campaignOwner(campaignId) || parentEditor(campaignId) || isAdmin();
+      allow create: if verifiedUser() && validCampaign(request.resource.data)
+        && !('ownerUid' in request.resource.data)
+        && request.auth.token.name is string && request.resource.data.organiser == request.auth.token.name
+        && existsAfter(/databases/$(database)/documents/campaignOwners/$(campaignId))
+        && getAfter(/databases/$(database)/documents/campaignOwners/$(campaignId)).data.userUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/campaignOwners/$(campaignId)).data.campaignId == campaignId
+        && request.resource.data.coverImageUrl == ''
+        && request.resource.data.raised == 0
+        && request.resource.data.supporters == 0
+          && request.resource.data.organiserVerified == false
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time;
+      allow update: if (campaignOwner(campaignId)
+          && validUpdate(request.resource.data)
+          && resource.data.status in ['pending','published']
+          && request.resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','category','goal','story','status']))
+        || (isAdmin()
+          && validUpdate(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','organiserVerified'])
+          && request.resource.data.status in ['published','paused','rejected','closed','pending']);
+      allow delete: if false;
+
+      match /comments/{commentId} {
+        allow get, list: if isAdmin() || (campaignPublic(campaignId) && resource.data.status == 'visible');
+        allow create: if verifiedUser() && campaignPublic(campaignId)
+          && request.resource.data.keys().hasAll(['author','isAnonymous','text','status','createdAt'])
+          && request.resource.data.keys().hasOnly(['author','isAnonymous','text','status','createdAt'])
+          && request.resource.data.author is string && request.resource.data.author.size() > 0 && request.resource.data.author.size() <= 70
+          && request.resource.data.isAnonymous is bool
+          && ((request.resource.data.isAnonymous && request.resource.data.author == 'Anonymous supporter')
+            || (!request.resource.data.isAnonymous && request.resource.data.author == request.auth.token.name))
+          && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 500
+          && request.resource.data.status == 'visible'
+          && request.resource.data.createdAt == request.time;
+        allow update: if isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['visible','hidden'];
+        allow delete: if false;
+      }
+
+      match /updates/{updateId} {
+        allow get, list: if isAdmin() || ((campaignPublic(campaignId) || parentOwner(campaignId) || parentEditor(campaignId)) && resource.data.status == 'visible');
+        allow create: if verifiedUser() && (parentOwner(campaignId) || parentEditor(campaignId)) && campaignPublic(campaignId)
+          && request.resource.data.keys().hasAll(['author','text','status','createdAt'])
+          && request.resource.data.keys().hasOnly(['author','text','status','createdAt'])
+          && request.auth.token.name is string
+          && request.resource.data.author == request.auth.token.name
+          && request.resource.data.text is string && request.resource.data.text.size() >= 5 && request.resource.data.text.size() <= 1200
+          && request.resource.data.status == 'visible'
+          && request.resource.data.createdAt == request.time;
+        allow update: if isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['visible','hidden'];
+        allow delete: if false;
+      }
+    }
+
+    match /reports/{reportId} {
+      allow create: if verifiedUser() && validReport(request.resource.data) && campaignPublic(request.resource.data.campaignId);
+      allow get, list: if isAdmin() || (signedIn() && resource.data.reporterUid == request.auth.uid);
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['open','reviewed'];
+      allow delete: if false;
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}
