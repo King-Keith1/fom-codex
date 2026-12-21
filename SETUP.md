@@ -1,6 +1,6 @@
 # Firebase setup
 
-This is a static Firebase Hosting site. Firebase Authentication and Cloud Firestore provide shared accounts, campaigns, updates, private co-organiser invitations, comments, reports, privacy requests, and review tools. Payment collection and all campaign photo support are intentionally disabled.
+This is a Spark-compatible static Firebase Hosting site. Firebase Authentication and Cloud Firestore provide shared accounts, campaigns, updates, private co-organiser invitations, comments, reports, privacy requests, and review tools. Payment collection and campaign photo uploads are intentionally disabled. The app does not initialise Firebase Cloud Storage or require a Storage bucket or Blaze billing plan.
 
 ## Connect the website
 
@@ -46,6 +46,6 @@ Install the isolated test dependencies with `npm install --prefix security-tests
 ## Notes
 
 - No demo fundraiser, demo user, donation, or raised amount is seeded.
-- Campaign images and uploads are disabled until the image, consent, moderation, storage, and cost choices are revisited.
+- Campaign images and uploads are disabled in this launch version. Campaign cards use built-in category illustrations/placeholders; no Firebase Storage SDK is loaded, no Storage rules are deployed, and no Storage bucket or Blaze billing upgrade is required for the image feature because the feature is not active. Revisit photo uploads only when the operator is ready to enable and fund Cloud Storage.
 - Email/password sign-in is the only authentication method wired into this starter.
 - Firestore rules are a prototype. They require rule-emulator checks and a human security review before broad public use or payments. These client rules do not provide write-rate limits or an immutable moderation audit log.
