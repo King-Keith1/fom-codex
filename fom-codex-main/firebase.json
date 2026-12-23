@@ -1,0 +1,31 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "firestore.rules",
+      "firestore.indexes.json",
+      ".*",
+      "node_modules/**",
+      "security-tests/**",
+      "functions/**"
+    ],
+    "rewrites": [
+      {
+        "source": "/api/payfast-itn",
+        "function": {
+          "functionId": "payfastItn",
+          "region": "africa-south1"
+        }
+      }
+    ]
+  },
+  "functions": {
+    "source": "functions",
+    "codebase": "default"
+  }
+}
